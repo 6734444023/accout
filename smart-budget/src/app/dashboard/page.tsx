@@ -258,43 +258,157 @@ export default function DashboardPage() {
                     )}
                 </div>
 
-                {/* Recent Transactions */}
-                <div className="bg-white rounded-[2rem] p-6 shadow-sm border border-gray-100 min-h-[300px]">
-                    <div className="flex justify-between items-center mb-6">
-                        <h3 className="font-bold text-lg text-slate-800">รายการล่าสุด</h3>
+                {/* Daily Transactions Grouped */}
+                <div className="space-y-6 pb-4">
+                    <div className="flex justify-between items-center px-2">
+                        <h3 className="font-bold text-lg text-slate-800">รายการแต่ละวัน</h3>
                         <span className="text-xs text-gray-400 font-medium">เดือนนี้</span>
                     </div>
 
                     {transactions.length === 0 ? (
-                        <div className="flex flex-col items-center justify-center h-40 text-center space-y-2 opacity-50">
+                        <div className="flex flex-col items-center justify-center h-40 text-center space-y-2 opacity-50 bg-white rounded-[2rem] p-6 border border-gray-100">
                             <span className="text-4xl grayscale">💸</span>
                             <p className="text-sm text-gray-400">ยังไม่มีรายการใช้จ่าย</p>
                         </div>
                     ) : (
-                        <div className="space-y-6">
-                            {transactions.map((t) => {
-                                const style = getCategoryStyle(t.category, t.type);
+                        (() => {
+                            // Calculate Daily Breakdowns
+                            if (!userData) return null;
+
+                            const now = new Date();
+                            const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+                            const totalFixedCosts = recurringExpenses.filter(e => e.isActive).reduce((sum, item) => sum + item.amount, 0);
+                            const monthlyIncome = userData.settings.monthlyIncome || 0;
+                            // Income is usually fixed per month in settings, but if there are income transactions, should they be added? 
+                            // The original logic included income transactions in 'netDisposable'.
+                            // Let's stick to the main logic: Net Disposable = (MonthlyIncome + ExtraIncome) - FixedCosts
+                            // BUT, strictly speaking, `transactions` only contains CURRENT MONTH transactions.
+
+                            // 1. Sort transactions ascending for calculation
+                            const sortedTx = [...transactions].sort((a, b) => a.createdAt.toMillis() - b.createdAt.toMillis());
+
+                            // 2. Prepare daily buckets
+                            const dailyStats: { date: number, budget: number, spent: number, items: Transaction[], income: number }[] = [];
+
+                            // Initial Pool
+                            let currentPool = monthlyIncome - totalFixedCosts;
+                            // Note: We need to handle 'income' transactions differently if they add to the pool DYNAMICALLY.
+                            // For simplicity: Add ALL income to the pool initially? Or day by day?
+                            // Usually budgets are planned on expected income. 
+                            // Let's assume income transactions add to the pool immediately when they happen.
+
+                            // Pre-calculate extra income up to start of month? No, `transactions` is current month.
+
+                            // Iterate days from 1 to Today (or last transaction day?)
+                            // Better: Iterate 1 to Today.
+                            const todayDate = now.getDate();
+                            const currentMonth = now.getMonth();
+                            const currentYear = now.getFullYear();
+
+                            let runningPool = currentPool;
+
+                            // Loop through all days of the month up to today (or end of month if viewing history? context suggests 'Dashboard' = up to now)
+                            // Actually, let's show all days that have passed or have transactions.
+                            for (let day = 1; day <= todayDate; day++) {
+                                const daysRem = daysInMonth - day + 1;
+
+                                // Transactions for this day
+                                const dailyTxs = sortedTx.filter(t => {
+                                    const d = t.createdAt.toDate();
+                                    return d.getDate() === day && d.getMonth() === currentMonth && d.getFullYear() === currentYear;
+                                });
+
+                                const dailyIncome = dailyTxs.filter(t => t.type === 'income').reduce((sum, t) => sum + t.amount, 0);
+                                const dailyExpense = dailyTxs.filter(t => t.type === 'expense').reduce((sum, t) => sum + t.amount, 0);
+
+                                // Add outcome of income to pool? 
+                                // If I receive money today, does it increase TODAY's budget or spread over remaining?
+                                // "Increase pool" -> Spread over remaining 
+                                runningPool += dailyIncome;
+
+                                // Calculate Budget for TODAY
+                                const dailyLimit = runningPool / daysRem;
+
+                                dailyStats.push({
+                                    date: day,
+                                    budget: dailyLimit,
+                                    spent: dailyExpense,
+                                    items: dailyTxs,
+                                    income: dailyIncome
+                                });
+
+                                // Deduct expense from pool for next day
+                                runningPool -= dailyExpense;
+                            }
+
+                            // Render in Reverse Order (Newest First)
+                            return dailyStats.reverse().map((stat) => {
+                                // Only show days with transactions OR Today?
+                                // User said "List each day". Usually implies days with activity.
+                                // But maybe showing Today is important even if empty.
+                                if (stat.items.length === 0 && stat.date !== todayDate) return null;
+
+                                const isOverBudget = stat.spent > stat.budget;
+                                const remaining = stat.budget - stat.spent;
+
                                 return (
-                                    <div key={t.id} className="flex items-center justify-between group cursor-pointer">
-                                        <div className="flex items-center gap-4">
-                                            {/* Icon Box */}
-                                            <div className={`w-12 h-12 rounded-2xl flex items-center justify-center text-xl shadow-sm transition-transform group-hover:scale-110 ${style.bg} ${style.text}`}>
-                                                {style.icon}
+                                    <div key={stat.date} className="bg-white rounded-[2rem] p-5 shadow-sm border border-gray-100 space-y-4">
+                                        {/* Daily Header */}
+                                        <div className="flex justify-between items-center border-b border-gray-50 pb-3">
+                                            <div className="flex items-center gap-3">
+                                                <div className="flex flex-col items-center justify-center bg-gray-100 rounded-xl w-12 h-12">
+                                                    <span className="text-xs font-bold text-gray-500 uppercase">
+                                                        {new Date(currentYear, currentMonth, stat.date).toLocaleDateString('en-US', { month: 'short' })}
+                                                    </span>
+                                                    <span className="text-xl font-black text-slate-800 leading-none">
+                                                        {stat.date}
+                                                    </span>
+                                                </div>
+                                                <div>
+                                                    <p className="text-xs text-gray-400 font-medium">งบวันนี้</p>
+                                                    <p className="text-base font-bold text-slate-700">฿{Math.floor(stat.budget).toLocaleString()}</p>
+                                                </div>
                                             </div>
-                                            <div className="flex flex-col">
-                                                <span className="font-bold text-slate-800 text-base">{t.note || "ไม่มีชื่อรายการ"}</span>
-                                                <span className="text-xs text-gray-400 font-medium">
-                                                    {t.createdAt?.toDate().toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit" })}
-                                                </span>
+                                            <div className="text-right">
+                                                <p className="text-xs text-gray-400 font-medium">คงเหลือ</p>
+                                                <p className={`text-base font-bold ${remaining < 0 ? 'text-red-500' : 'text-emerald-500'}`}>
+                                                    {remaining >= 0 ? '+' : ''}{Math.floor(remaining).toLocaleString()}
+                                                </p>
                                             </div>
                                         </div>
-                                        <span className={`font-bold text-base ${t.type === "income" ? "text-emerald-600" : "text-slate-800"}`}>
-                                            {t.type === "expense" ? "-" : "+"} {t.amount.toLocaleString()}
-                                        </span>
+
+                                        {/* Transaction Items */}
+                                        <div className="space-y-4">
+                                            {stat.items.length === 0 ? (
+                                                <div className="text-center py-2 text-xs text-gray-300">ไม่มีรายการ</div>
+                                            ) : (
+                                                stat.items.map(t => {
+                                                    const style = getCategoryStyle(t.category, t.type);
+                                                    return (
+                                                        <div key={t.id} className="flex items-center justify-between group">
+                                                            <div className="flex items-center gap-3">
+                                                                <div className={`w-10 h-10 rounded-full flex items-center justify-center text-lg ${style.bg} ${style.text}`}>
+                                                                    {style.icon}
+                                                                </div>
+                                                                <div className="flex flex-col">
+                                                                    <span className="font-semibold text-slate-700 text-sm">{t.note || "ไม่มีชื่อรายการ"}</span>
+                                                                    <span className="text-[10px] text-gray-400">
+                                                                        {t.category}
+                                                                    </span>
+                                                                </div>
+                                                            </div>
+                                                            <span className={`font-bold text-sm ${t.type === "income" ? "text-emerald-600" : "text-slate-700"}`}>
+                                                                {t.type === "expense" ? "-" : "+"} {t.amount.toLocaleString()}
+                                                            </span>
+                                                        </div>
+                                                    );
+                                                })
+                                            )}
+                                        </div>
                                     </div>
                                 );
-                            })}
-                        </div>
+                            });
+                        })()
                     )}
                 </div>
 
